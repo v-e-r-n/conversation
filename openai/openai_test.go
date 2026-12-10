@@ -154,3 +154,42 @@ func TestOpenAIToolCallingRoundTrip(t *testing.T) {
 		t.Errorf("Tool response not exported correctly: %+v", toolBack)
 	}
 }
+
+func TestOpenAIImageURLNormalization(t *testing.T) {
+	req := &openai.OpenAIRequest{
+		Model: "gpt-4o",
+		Messages: []openai.OpenAIMessage{
+			{
+				Role: "user",
+				Content: []any{
+					map[string]any{"type": "text", "text": "What is in this image?"},
+					map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://example.com/cat.png"}},
+				},
+			},
+		},
+	}
+
+	conv, err := openai.FromRequest(req)
+	if err != nil {
+		t.Fatalf("FromRequest failed: %v", err)
+	}
+	if len(conv.Messages) != 1 || len(conv.Messages[0].Parts) != 2 {
+		t.Fatalf("expected 1 message with 2 parts, got %+v", conv.Messages)
+	}
+	if conv.Messages[0].Parts[1].Type != "image" {
+		t.Fatalf("expected canonical part type 'image', got %q", conv.Messages[0].Parts[1].Type)
+	}
+
+	reqBack, err := openai.ToRequest(conv, core.NewExportOptions())
+	if err != nil {
+		t.Fatalf("ToRequest failed: %v", err)
+	}
+	parts, ok := reqBack.Messages[0].Content.([]any)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("expected 2 exported parts, got %+v", reqBack.Messages[0].Content)
+	}
+	imgPart := parts[1].(map[string]any)
+	if imgPart["type"] != "image_url" {
+		t.Errorf("expected re-exported type 'image_url', got %+v", imgPart)
+	}
+}

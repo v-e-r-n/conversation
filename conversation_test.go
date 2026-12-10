@@ -185,6 +185,21 @@ func TestValidationAndErrorPropagation(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unsupported provider") {
 		t.Errorf("Expected unsupported provider error, got %v", err)
 	}
+
+	// 4. Verify nil Conversation returns an error across all translators (no panic)
+	validOpts := conversation.NewExportOptions()
+	if _, err := conversation.ToOpenAI(nil, validOpts); err == nil {
+		t.Error("Expected error from ToOpenAI(nil, opts)")
+	}
+	if _, err := conversation.ToAnthropic(nil, validOpts); err == nil {
+		t.Error("Expected error from ToAnthropic(nil, opts)")
+	}
+	if _, err := conversation.ToGemini(nil, validOpts); err == nil {
+		t.Error("Expected error from ToGemini(nil, opts)")
+	}
+	if _, err := openai.ToResponseRequest(nil, validOpts); err == nil {
+		t.Error("Expected error from openai.ToResponseRequest(nil, opts)")
+	}
 }
 
 func TestOpenAIAnthropicCrossProviderRoundTrip(t *testing.T) {

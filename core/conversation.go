@@ -73,18 +73,24 @@ func (p *Part) Import(blob any) error {
 	return fmt.Errorf("invalid part content type: %T", blob)
 }
 
+func cloneMap(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 func (p *Part) Export() (map[string]any, error) {
-	if p.data == nil {
-		p.data = make(map[string]any)
-	}
-	p.data["type"] = p.Type
-	p.data["content"] = p.Content
+	out := cloneMap(p.data)
+	out["type"] = p.Type
+	out["content"] = p.Content
 	if len(p.Meta) > 0 {
-		p.data["meta"] = p.Meta
+		out["meta"] = cloneMap(p.Meta)
 	} else {
-		delete(p.data, "meta")
+		delete(out, "meta")
 	}
-	return p.data, nil
+	return out, nil
 }
 
 func (p *Part) UnmarshalJSON(b []byte) error {
@@ -206,15 +212,17 @@ func (m *Message) Import(blob any) error {
 }
 
 func (m *Message) Export() (map[string]any, error) {
-	if m.data == nil {
-		m.data = make(map[string]any)
-	}
-	m.data["role"] = string(m.Role)
+	out := cloneMap(m.data)
+	out["role"] = string(m.Role)
 	if m.Name != "" {
-		m.data["name"] = m.Name
+		out["name"] = m.Name
+	} else {
+		delete(out, "name")
 	}
 	if m.ToolCallID != "" {
-		m.data["tool_call_id"] = m.ToolCallID
+		out["tool_call_id"] = m.ToolCallID
+	} else {
+		delete(out, "tool_call_id")
 	}
 	if len(m.ToolCalls) > 0 {
 		var rawCalls []any
@@ -232,14 +240,16 @@ func (m *Message) Export() (map[string]any, error) {
 				},
 			})
 		}
-		m.data["tool_calls"] = rawCalls
+		out["tool_calls"] = rawCalls
+	} else {
+		delete(out, "tool_calls")
 	}
 
 	if len(m.Parts) == 0 {
 		if len(m.ToolCalls) > 0 {
-			m.data["content"] = nil
+			out["content"] = nil
 		} else {
-			m.data["content"] = ""
+			out["content"] = ""
 		}
 	} else {
 		var rawParts []any
@@ -250,9 +260,9 @@ func (m *Message) Export() (map[string]any, error) {
 			}
 			rawParts = append(rawParts, exportedPart)
 		}
-		m.data["content"] = rawParts
+		out["content"] = rawParts
 	}
-	return m.data, nil
+	return out, nil
 }
 
 func (m *Message) UnmarshalJSON(b []byte) error {
@@ -355,13 +365,11 @@ func (c *Conversation) Import(blob any) error {
 }
 
 func (c *Conversation) Export() (map[string]any, error) {
-	if c.data == nil {
-		c.data = make(map[string]any)
-	}
-	c.data["model"] = c.Model
+	out := cloneMap(c.data)
+	out["model"] = c.Model
 
 	// Remove legacy system_prompt key to avoid duplicate mapping in output JSON
-	delete(c.data, "system_prompt")
+	delete(out, "system_prompt")
 
 	var rawMsgs []any
 
@@ -379,7 +387,7 @@ func (c *Conversation) Export() (map[string]any, error) {
 		}
 		rawMsgs = append(rawMsgs, exportedMsg)
 	}
-	c.data["messages"] = rawMsgs
+	out["messages"] = rawMsgs
 
 	if len(c.Tools) > 0 {
 		var rawTools []any
@@ -389,21 +397,25 @@ func (c *Conversation) Export() (map[string]any, error) {
 				"function": td.Function,
 			})
 		}
-		c.data["tools"] = rawTools
+		out["tools"] = rawTools
+	} else {
+		delete(out, "tools")
 	}
 	if c.ToolChoice != nil {
-		c.data["tool_choice"] = c.ToolChoice
+		out["tool_choice"] = c.ToolChoice
+	} else {
+		delete(out, "tool_choice")
 	}
 
-	syncParameters(c.data, c.Parameters)
+	syncParameters(out, c.Parameters)
 
 	if len(c.Meta) > 0 {
-		c.data["meta"] = c.Meta
+		out["meta"] = cloneMap(c.Meta)
 	} else {
-		delete(c.data, "meta")
+		delete(out, "meta")
 	}
 
-	return c.data, nil
+	return out, nil
 }
 
 // SetMeta sets a metadata key-value pair on the Conversation.
