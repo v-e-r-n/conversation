@@ -888,3 +888,37 @@ func TestStore_ParameterRoundTripAndExport(t *testing.T) {
 		t.Errorf("expected overridden Store true, got %v", exportedWithOverride.Store)
 	}
 }
+
+func TestToResponseRequest_AssistantUsesOutputText(t *testing.T) {
+	conv := &core.Conversation{
+		Model: "gpt-4o",
+		Messages: []core.Message{
+			{
+				Role: core.RoleUser,
+				Parts: []core.Part{
+					{Type: "text", Content: "Hi", Meta: map[string]any{"k": "v"}},
+				},
+			},
+			{
+				Role: core.RoleAssistant,
+				Parts: []core.Part{
+					{Type: "text", Content: "Hello!", Meta: map[string]any{"k": "v"}},
+				},
+			},
+		},
+	}
+
+	req, err := ToResponseRequest(conv, nil)
+	if err != nil {
+		t.Fatalf("ToResponseRequest failed: %v", err)
+	}
+	items := req.Input.([]ResponseItem)
+	userParts := items[0].Content.([]map[string]any)
+	if userParts[0]["type"] != "input_text" {
+		t.Errorf("expected user text part type input_text, got %v", userParts[0]["type"])
+	}
+	assistantParts := items[1].Content.([]map[string]any)
+	if assistantParts[0]["type"] != "output_text" {
+		t.Errorf("expected assistant text part type output_text, got %v", assistantParts[0]["type"])
+	}
+}

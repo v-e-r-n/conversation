@@ -65,7 +65,6 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 	}
 
 	// 2. Map standard messages
-	var prevCoreRole core.Role
 	for _, msg := range c.Messages {
 		var antMsg AnthropicMessage
 		role := string(msg.Role)
@@ -104,11 +103,31 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 				}
 				toolContent = blocks
 			}
-			renderedParts = append(renderedParts, map[string]any{
+			block := map[string]any{
 				"type":        "tool_result",
 				"tool_use_id": msg.ToolCallID,
 				"content":     toolContent,
-			})
+			}
+			isError := false
+			if meta := msg.MetaMap(); meta != nil {
+				if v, ok := meta["is_error"].(bool); ok && v {
+					isError = true
+				}
+			}
+			if !isError {
+				for _, part := range msg.Parts {
+					if part.Meta != nil {
+						if v, ok := part.Meta["is_error"].(bool); ok && v {
+							isError = true
+							break
+						}
+					}
+				}
+			}
+			if isError {
+				block["is_error"] = true
+			}
+			renderedParts = append(renderedParts, block)
 			hasRichContent = true
 		} else {
 			for _, part := range msg.Parts {
@@ -172,14 +191,18 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 			}
 		}
 
-		// Merge consecutive RoleTool messages and any trailing RoleUser message into
-		// a single "user" turn so parallel tool results and mixed tool_result+text turns
-		// preserve Anthropic's strict role alternation.
-		if prevCoreRole == core.RoleTool && (msg.Role == core.RoleTool || msg.Role == core.RoleUser) && len(anthropicMsgs) > 0 {
+		// Merge consecutive messages with the same Anthropic role ("user" or "assistant")
+		// so parallel tool results, mixed user+tool_result turns, and back-to-back same-role
+		// turns preserve Anthropic's strict role alternation.
+		if len(anthropicMsgs) > 0 && anthropicMsgs[len(anthropicMsgs)-1].Role == antMsg.Role {
 			lastIdx := len(anthropicMsgs) - 1
-			if existing, ok := anthropicMsgs[lastIdx].Content.([]any); ok {
+			switch existing := anthropicMsgs[lastIdx].Content.(type) {
+			case []any:
 				anthropicMsgs[lastIdx].Content = append(existing, renderedParts...)
-			} else {
+			case string:
+				merged := []any{map[string]any{"type": "text", "text": existing}}
+				anthropicMsgs[lastIdx].Content = append(merged, renderedParts...)
+			default:
 				anthropicMsgs[lastIdx].Content = renderedParts
 			}
 		} else {
@@ -192,7 +215,6 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 			}
 			anthropicMsgs = append(anthropicMsgs, antMsg)
 		}
-		prevCoreRole = msg.Role
 	}
 
 	var antTools []any
@@ -297,6 +319,12 @@ func FromRequest(req *AnthropicRequest) (*core.Conversation, error) {
 								return nil, err
 							}
 							tm.Parts = parts
+						}
+						if isErr, ok := itemMap["is_error"].(bool); ok && isErr {
+							if len(tm.Parts) == 0 {
+								tm.Parts = []core.Part{{Type: "text", Content: ""}}
+							}
+							tm.Parts[0].SetMeta("is_error", true)
 						}
 						toolResultMsgs = append(toolResultMsgs, tm)
 					} else if itemType == "tool_use" {

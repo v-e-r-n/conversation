@@ -36,18 +36,22 @@ func TestAnthropicToRequest(t *testing.T) {
 		t.Errorf("Expected fallback MaxTokens to be 999, got %d", req.MaxTokens)
 	}
 
-	// 3. Verify RoleTool maps to "user" with tool_result
-	if len(req.Messages) != 2 {
-		t.Fatalf("Expected 2 messages, got %d", len(req.Messages))
+	// 3. Verify consecutive user + RoleTool merge into a single "user" turn with text + tool_result
+	if len(req.Messages) != 1 {
+		t.Fatalf("Expected 1 merged user message, got %d", len(req.Messages))
 	}
-	if req.Messages[1].Role != "user" {
-		t.Errorf("Expected Tool role to map to user, got %+v", req.Messages[1])
+	if req.Messages[0].Role != "user" {
+		t.Errorf("Expected merged role to be user, got %+v", req.Messages[0])
 	}
-	parts, ok := req.Messages[1].Content.([]any)
-	if !ok || len(parts) != 1 {
-		t.Fatalf("Expected content parts for tool result, got %+v", req.Messages[1].Content)
+	parts, ok := req.Messages[0].Content.([]any)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("Expected 2 merged content parts (text + tool_result), got %+v", req.Messages[0].Content)
 	}
-	partMap := parts[0].(map[string]any)
+	textMap := parts[0].(map[string]any)
+	if textMap["type"] != "text" || textMap["text"] != "Hello" {
+		t.Errorf("Expected first part to be text 'Hello', got %+v", textMap)
+	}
+	partMap := parts[1].(map[string]any)
 	if partMap["type"] != "tool_result" || partMap["content"] != "Tool result" {
 		t.Errorf("Expected tool_result part, got %+v", partMap)
 	}
@@ -429,6 +433,67 @@ func TestAnthropicMixedToolResultAndUserText_RoundTrip(t *testing.T) {
 	}
 	if blocks[0].(map[string]any)["type"] != "tool_result" || blocks[1].(map[string]any)["type"] != "text" {
 		t.Errorf("unexpected block order/types: %+v", blocks)
+	}
+}
+
+func TestAnthropicRoleAlternationAndIsErrorRoundTrip(t *testing.T) {
+	// 1. Consecutive user+user and assistant+assistant turns merge cleanly
+	c := &core.Conversation{Model: "claude-sonnet-4"}
+	c.AddUserMessage("First user")
+	c.AddUserMessage("Second user")
+	c.AddAssistantMessage("First assistant")
+	c.AddAssistantMessage("Second assistant")
+
+	req, err := anthropic.ToRequest(c, core.NewExportOptions())
+	if err != nil {
+		t.Fatalf("ToRequest failed: %v", err)
+	}
+	if len(req.Messages) != 2 {
+		t.Fatalf("expected 2 alternating messages, got %d", len(req.Messages))
+	}
+	if req.Messages[0].Role != "user" || req.Messages[1].Role != "assistant" {
+		t.Fatalf("unexpected roles: %s, %s", req.Messages[0].Role, req.Messages[1].Role)
+	}
+	uBlocks, ok := req.Messages[0].Content.([]any)
+	if !ok || len(uBlocks) != 2 || uBlocks[0].(map[string]any)["text"] != "First user" || uBlocks[1].(map[string]any)["text"] != "Second user" {
+		t.Errorf("unexpected merged user blocks: %+v", req.Messages[0].Content)
+	}
+	aBlocks, ok := req.Messages[1].Content.([]any)
+	if !ok || len(aBlocks) != 2 || aBlocks[0].(map[string]any)["text"] != "First assistant" || aBlocks[1].(map[string]any)["text"] != "Second assistant" {
+		t.Errorf("unexpected merged assistant blocks: %+v", req.Messages[1].Content)
+	}
+
+	// 2. tool_result is_error preserved across FromRequest -> ToRequest
+	inReq := &anthropic.AnthropicRequest{
+		Model: "claude-sonnet-4",
+		Messages: []anthropic.AnthropicMessage{
+			{Role: "user", Content: "Run tool"},
+			{
+				Role: "assistant",
+				Content: []any{
+					map[string]any{"type": "tool_use", "id": "tu_err", "name": "failing_tool", "input": map[string]any{}},
+				},
+			},
+			{
+				Role: "user",
+				Content: []any{
+					map[string]any{"type": "tool_result", "tool_use_id": "tu_err", "content": "boom", "is_error": true},
+				},
+			},
+		},
+	}
+	conv, err := anthropic.FromRequest(inReq)
+	if err != nil {
+		t.Fatalf("FromRequest failed: %v", err)
+	}
+	outReq, err := anthropic.ToRequest(conv, core.NewExportOptions())
+	if err != nil {
+		t.Fatalf("ToRequest failed: %v", err)
+	}
+	resBlocks := outReq.Messages[2].Content.([]any)
+	tr := resBlocks[0].(map[string]any)
+	if tr["is_error"] != true {
+		t.Errorf("expected is_error=true to survive round-trip, got %+v", tr)
 	}
 }
 

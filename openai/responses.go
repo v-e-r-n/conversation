@@ -306,7 +306,7 @@ func ToResponseRequest(c *core.Conversation, opts *core.ExportOptions) (*OpenAIR
 		if msg.Role == core.RoleAssistant && len(msg.ToolCalls) > 0 {
 			// Chronology fix: assistant text message emitted FIRST
 			if len(msg.Parts) > 0 {
-				renderedParts, err := renderResponseParts(msg.Parts, renderers)
+				renderedParts, err := renderResponseParts(msg.Role, msg.Parts, renderers)
 				if err != nil {
 					return nil, err
 				}
@@ -347,7 +347,7 @@ func ToResponseRequest(c *core.Conversation, opts *core.ExportOptions) (*OpenAIR
 		}
 
 		// Standard user or assistant message
-		renderedParts, err := renderResponseParts(msg.Parts, renderers)
+		renderedParts, err := renderResponseParts(msg.Role, msg.Parts, renderers)
 		if err != nil {
 			return nil, err
 		}
@@ -423,7 +423,11 @@ func formatToolOutput(content any) string {
 	}
 }
 
-func renderResponseParts(parts []core.Part, renderers map[string]core.Renderer) ([]map[string]any, error) {
+func renderResponseParts(role core.Role, parts []core.Part, renderers map[string]core.Renderer) ([]map[string]any, error) {
+	textType := "input_text"
+	if role == core.RoleAssistant {
+		textType = "output_text"
+	}
 	var renderedParts []map[string]any
 	for _, part := range parts {
 		rendered, err := renderPart(part.Content, part.Meta, part.Type, renderers)
@@ -434,7 +438,7 @@ func renderResponseParts(parts []core.Part, renderers map[string]core.Renderer) 
 		switch part.Type {
 		case "text":
 			renderedParts = append(renderedParts, map[string]any{
-				"type": "input_text",
+				"type": textType,
 				"text": rendered,
 			})
 		case "image":
