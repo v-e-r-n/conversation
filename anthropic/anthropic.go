@@ -65,6 +65,7 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 	}
 
 	// 2. Map standard messages
+	var prevCoreRole core.Role
 	for _, msg := range c.Messages {
 		var antMsg AnthropicMessage
 		role := string(msg.Role)
@@ -78,18 +79,35 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 
 		// If role is tool, map to tool_result content part
 		if msg.Role == core.RoleTool {
-			contentStr := ""
-			if len(msg.Parts) > 0 {
+			var toolContent any = ""
+			if len(msg.Parts) == 1 && msg.Parts[0].Type == "text" {
 				if s, ok := msg.Parts[0].Content.(string); ok {
-					contentStr = s
+					toolContent = s
 				} else {
-					contentStr = fmt.Sprintf("%v", msg.Parts[0].Content)
+					toolContent = fmt.Sprintf("%v", msg.Parts[0].Content)
 				}
+			} else if len(msg.Parts) > 0 {
+				var blocks []any
+				for _, part := range msg.Parts {
+					rendered, err := renderPart(part.Content, part.Meta, part.Type, opts.Renderers)
+					if err != nil {
+						return nil, err
+					}
+					switch part.Type {
+					case "text":
+						blocks = append(blocks, map[string]any{"type": "text", "text": rendered})
+					case "image":
+						blocks = append(blocks, map[string]any{"type": "image", "source": rendered})
+					default:
+						blocks = append(blocks, map[string]any{"type": part.Type, part.Type: rendered})
+					}
+				}
+				toolContent = blocks
 			}
 			renderedParts = append(renderedParts, map[string]any{
 				"type":        "tool_result",
 				"tool_use_id": msg.ToolCallID,
-				"content":     contentStr,
+				"content":     toolContent,
 			})
 			hasRichContent = true
 		} else {
@@ -154,15 +172,26 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 			}
 		}
 
-		if !hasRichContent && len(renderedParts) == 1 {
-			if textPart, ok := renderedParts[0].(map[string]any); ok {
-				antMsg.Content = textPart["text"]
+		// Merge consecutive RoleTool messages into a single "user" message so
+		// parallel tool results preserve Anthropic's strict role alternation.
+		if msg.Role == core.RoleTool && prevCoreRole == core.RoleTool && len(anthropicMsgs) > 0 {
+			lastIdx := len(anthropicMsgs) - 1
+			if existing, ok := anthropicMsgs[lastIdx].Content.([]any); ok {
+				anthropicMsgs[lastIdx].Content = append(existing, renderedParts...)
+			} else {
+				anthropicMsgs[lastIdx].Content = renderedParts
 			}
 		} else {
-			antMsg.Content = renderedParts
+			if !hasRichContent && len(renderedParts) == 1 {
+				if textPart, ok := renderedParts[0].(map[string]any); ok {
+					antMsg.Content = textPart["text"]
+				}
+			} else {
+				antMsg.Content = renderedParts
+			}
+			anthropicMsgs = append(anthropicMsgs, antMsg)
 		}
-
-		anthropicMsgs = append(anthropicMsgs, antMsg)
+		prevCoreRole = msg.Role
 	}
 
 	var antTools []any
@@ -194,6 +223,13 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 		}
 	}
 
+	var thinking *ThinkingConfig
+	if c.Meta != nil {
+		if rawThinking, exists := c.Meta["thinking"]; exists && rawThinking != nil {
+			thinking = extractThinkingConfig(rawThinking)
+		}
+	}
+
 	return &AnthropicRequest{
 		Model:         model,
 		Messages:      anthropicMsgs,
@@ -206,6 +242,7 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 		StopSequences: c.Parameters.Stop,
 		Stream:        stream,
 		Metadata:      metadata,
+		Thinking:      thinking,
 	}, nil
 }
 
@@ -241,21 +278,26 @@ func FromRequest(req *AnthropicRequest) (*core.Conversation, error) {
 
 		// Check if content contains tool_result or tool_use blocks
 		if arr, ok := msg.Content.([]any); ok {
-			var isToolResult bool
+			var toolResultMsgs []core.Message
 			var nonToolBlocks []any
 			for _, item := range arr {
 				if itemMap, ok := item.(map[string]any); ok {
 					itemType, _ := itemMap["type"].(string)
 					if itemType == "tool_result" {
-						isToolResult = true
-						m.Role = core.RoleTool
+						tm := core.Message{Role: core.RoleTool}
 						if id, ok := itemMap["tool_use_id"].(string); ok {
-							m.ToolCallID = id
+							tm.ToolCallID = id
 						}
 						if cnt, ok := itemMap["content"].(string); ok {
-							m.Parts = []core.Part{{Type: "text", Content: cnt}}
+							tm.Parts = []core.Part{{Type: "text", Content: cnt}}
+						} else if cntArr, ok := itemMap["content"].([]any); ok {
+							parts, err := extractCoreParts(cntArr)
+							if err != nil {
+								return nil, err
+							}
+							tm.Parts = parts
 						}
-						break
+						toolResultMsgs = append(toolResultMsgs, tm)
 					} else if itemType == "tool_use" {
 						var tc core.ToolCall
 						tc.ID, _ = itemMap["id"].(string)
@@ -273,8 +315,16 @@ func FromRequest(req *AnthropicRequest) (*core.Conversation, error) {
 					nonToolBlocks = append(nonToolBlocks, item)
 				}
 			}
-			if isToolResult {
-				coreMsgs = append(coreMsgs, m)
+			if len(toolResultMsgs) > 0 {
+				coreMsgs = append(coreMsgs, toolResultMsgs...)
+				if len(nonToolBlocks) > 0 {
+					parts, err := extractCoreParts(nonToolBlocks)
+					if err != nil {
+						return nil, err
+					}
+					m.Parts = parts
+					coreMsgs = append(coreMsgs, m)
+				}
 				continue
 			}
 			parts, err := extractCoreParts(nonToolBlocks)
@@ -316,7 +366,10 @@ func FromRequest(req *AnthropicRequest) (*core.Conversation, error) {
 
 	c.Parameters.Temperature = req.Temperature
 	c.Parameters.TopP = req.TopP
-	c.Parameters.MaxTokens = &req.MaxTokens
+	if req.MaxTokens > 0 {
+		mt := req.MaxTokens
+		c.Parameters.MaxTokens = &mt
+	}
 	c.Parameters.Stop = req.StopSequences
 
 	if req.Stream {
@@ -330,6 +383,18 @@ func FromRequest(req *AnthropicRequest) (*core.Conversation, error) {
 			c.Meta = make(map[string]any)
 		}
 		c.Meta["user_id"] = req.Metadata.UserID
+	}
+	if req.Thinking != nil {
+		if c.Meta == nil {
+			c.Meta = make(map[string]any)
+		}
+		thinkingMap := map[string]any{
+			"type": req.Thinking.Type,
+		}
+		if req.Thinking.BudgetTokens > 0 {
+			thinkingMap["budget_tokens"] = req.Thinking.BudgetTokens
+		}
+		c.Meta["thinking"] = thinkingMap
 	}
 
 	return &c, nil
@@ -368,9 +433,6 @@ func extractCoreParts(content any) ([]core.Part, error) {
 					p.Content = m["source"]
 				} else if p.Type == "thinking" {
 					p.Content = m["thinking"]
-					if sig, ok := m["signature"].(string); ok && sig != "" {
-						p.SetMeta("signature", sig)
-					}
 				} else {
 					p.Content = m[p.Type]
 				}
@@ -397,4 +459,33 @@ func extractMeta(blob any) map[string]any {
 		return m
 	}
 	return make(map[string]any)
+}
+
+func extractThinkingConfig(raw any) *ThinkingConfig {
+	switch v := raw.(type) {
+	case *ThinkingConfig:
+		if v == nil {
+			return nil
+		}
+		cp := *v
+		return &cp
+	case ThinkingConfig:
+		cp := v
+		return &cp
+	case map[string]any:
+		typ, _ := v["type"].(string)
+		if typ == "" {
+			return nil
+		}
+		tc := &ThinkingConfig{Type: typ}
+		switch bt := v["budget_tokens"].(type) {
+		case int:
+			tc.BudgetTokens = bt
+		case float64:
+			tc.BudgetTokens = int(bt)
+		}
+		return tc
+	default:
+		return nil
+	}
 }

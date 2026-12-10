@@ -297,3 +297,92 @@ func TestAnthropicPolymorphicSystemAndMetadata(t *testing.T) {
 	}
 }
 
+func TestAnthropicParallelToolResults_ArrayContent_Thinking_MaxTokens(t *testing.T) {
+	// 1. Parallel tool_results (one string, one content block array) + Thinking config + MaxTokens: 0
+	req := &anthropic.AnthropicRequest{
+		Model:     "claude-3-7-sonnet-20250219",
+		MaxTokens: 0, // Should NOT override opts.DefaultMaxTokens
+		Thinking: &anthropic.ThinkingConfig{
+			Type:         "enabled",
+			BudgetTokens: 4096,
+		},
+		Messages: []anthropic.AnthropicMessage{
+			{Role: "user", Content: "Check weather in NYC and LA"},
+			{
+				Role: "assistant",
+				Content: []any{
+					map[string]any{"type": "tool_use", "id": "toolu_1", "name": "weather", "input": map[string]any{"city": "NYC"}},
+					map[string]any{"type": "tool_use", "id": "toolu_2", "name": "weather", "input": map[string]any{"city": "LA"}},
+				},
+			},
+			{
+				Role: "user",
+				Content: []any{
+					map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": "72F sunny"},
+					map[string]any{
+						"type":        "tool_result",
+						"tool_use_id": "toolu_2",
+						"content": []any{
+							map[string]any{"type": "text", "text": "68F"},
+							map[string]any{"type": "text", "text": "breezy"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	conv, err := anthropic.FromRequest(req)
+	if err != nil {
+		t.Fatalf("FromRequest failed: %v", err)
+	}
+
+	// Both tool results must be preserved as separate RoleTool messages
+	if len(conv.Messages) != 4 {
+		t.Fatalf("expected 4 core messages (user, assistant, tool1, tool2), got %d", len(conv.Messages))
+	}
+	if conv.Messages[2].Role != core.RoleTool || conv.Messages[2].ToolCallID != "toolu_1" {
+		t.Errorf("unexpected tool1 message: %+v", conv.Messages[2])
+	}
+	if conv.Messages[3].Role != core.RoleTool || conv.Messages[3].ToolCallID != "toolu_2" || len(conv.Messages[3].Parts) != 2 {
+		t.Errorf("unexpected tool2 message (array content): %+v", conv.Messages[3])
+	}
+	if conv.Parameters.MaxTokens != nil {
+		t.Errorf("expected nil MaxTokens when request MaxTokens is 0, got %v", *conv.Parameters.MaxTokens)
+	}
+
+	// Export back to AnthropicRequest
+	opts := core.NewExportOptions()
+	opts.DefaultMaxTokens = 2048
+	exported, err := anthropic.ToRequest(conv, opts)
+	if err != nil {
+		t.Fatalf("ToRequest failed: %v", err)
+	}
+
+	// MaxTokens falls back to DefaultMaxTokens
+	if exported.MaxTokens != 2048 {
+		t.Errorf("expected MaxTokens 2048 from DefaultMaxTokens, got %d", exported.MaxTokens)
+	}
+	// Thinking config preserved
+	if exported.Thinking == nil || exported.Thinking.Type != "enabled" || exported.Thinking.BudgetTokens != 4096 {
+		t.Errorf("expected Thinking config preserved, got %+v", exported.Thinking)
+	}
+	// Consecutive RoleTool messages merged into single "user" message to preserve role alternation
+	if len(exported.Messages) != 3 {
+		t.Fatalf("expected 3 Anthropic messages (merged parallel tool_results), got %d", len(exported.Messages))
+	}
+	toolBlocks, ok := exported.Messages[2].Content.([]any)
+	if !ok || len(toolBlocks) != 2 {
+		t.Fatalf("expected 2 merged tool_result blocks, got %+v", exported.Messages[2].Content)
+	}
+	b1 := toolBlocks[0].(map[string]any)
+	b2 := toolBlocks[1].(map[string]any)
+	if b1["tool_use_id"] != "toolu_1" || b1["content"] != "72F sunny" {
+		t.Errorf("unexpected first tool_result block: %+v", b1)
+	}
+	b2Content, ok := b2["content"].([]any)
+	if b2["tool_use_id"] != "toolu_2" || !ok || len(b2Content) != 2 {
+		t.Errorf("unexpected second tool_result block (expected 2 content blocks): %+v", b2)
+	}
+}
+
