@@ -282,3 +282,47 @@ func TestExportAndMarshalJSON_ConcurrentSafe(t *testing.T) {
 		t.Errorf("expected custom_field preserved, got %v", after["custom_field"])
 	}
 }
+
+func TestMarshalJSON_ByValueAndNilPointer(t *testing.T) {
+	rawJSON := `{
+		"model": "gpt-4o",
+		"messages": [
+			{"role": "system", "content": "Be helpful."},
+			{"role": "user", "content": "Hello"}
+		],
+		"custom_key": "keep-me"
+	}`
+
+	var conv core.Conversation
+	if err := json.Unmarshal([]byte(rawJSON), &conv); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+
+	// Marshal by VALUE (as TypedCache[core.Conversation] does)
+	valBytes, err := json.Marshal(conv)
+	if err != nil {
+		t.Fatalf("value MarshalJSON failed: %v", err)
+	}
+
+	var roundtrip core.Conversation
+	if err := json.Unmarshal(valBytes, &roundtrip); err != nil {
+		t.Fatalf("unmarshal value-marshaled bytes failed: %v", err)
+	}
+	if len(roundtrip.System) != 1 || roundtrip.System[0] != "Be helpful." {
+		t.Fatalf("expected System prompt preserved on value marshal round-trip, got %+v", roundtrip.System)
+	}
+	if len(roundtrip.Messages) != 1 || roundtrip.Messages[0].Parts[0].Content != "Hello" {
+		t.Fatalf("expected user message preserved on value marshal round-trip, got %+v", roundtrip.Messages)
+	}
+	exported, _ := roundtrip.Export()
+	if exported["custom_key"] != "keep-me" {
+		t.Errorf("expected passthrough custom_key preserved on value marshal, got %v", exported["custom_key"])
+	}
+
+	// Marshal nil pointer safely emits null
+	var nilConv *core.Conversation
+	nilBytes, err := json.Marshal(nilConv)
+	if err != nil || string(nilBytes) != "null" {
+		t.Fatalf("expected nil *Conversation to marshal as null, got %q (err=%v)", string(nilBytes), err)
+	}
+}

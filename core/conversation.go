@@ -81,7 +81,7 @@ func cloneMap(src map[string]any) map[string]any {
 	return out
 }
 
-func (p *Part) Export() (map[string]any, error) {
+func (p Part) Export() (map[string]any, error) {
 	out := cloneMap(p.data)
 	out["type"] = p.Type
 	out["content"] = p.Content
@@ -101,7 +101,7 @@ func (p *Part) UnmarshalJSON(b []byte) error {
 	return p.Import(raw)
 }
 
-func (p *Part) MarshalJSON() ([]byte, error) {
+func (p Part) MarshalJSON() ([]byte, error) {
 	m, err := p.Export()
 	if err != nil {
 		return nil, err
@@ -211,7 +211,7 @@ func (m *Message) Import(blob any) error {
 	return nil
 }
 
-func (m *Message) Export() (map[string]any, error) {
+func (m Message) Export() (map[string]any, error) {
 	out := cloneMap(m.data)
 	out["role"] = string(m.Role)
 	if m.Name != "" {
@@ -273,7 +273,7 @@ func (m *Message) UnmarshalJSON(b []byte) error {
 	return m.Import(raw)
 }
 
-func (m *Message) MarshalJSON() ([]byte, error) {
+func (m Message) MarshalJSON() ([]byte, error) {
 	raw, err := m.Export()
 	if err != nil {
 		return nil, err
@@ -364,7 +364,7 @@ func (c *Conversation) Import(blob any) error {
 	return nil
 }
 
-func (c *Conversation) Export() (map[string]any, error) {
+func (c Conversation) Export() (map[string]any, error) {
 	out := cloneMap(c.data)
 	out["model"] = c.Model
 
@@ -447,7 +447,7 @@ func (c *Conversation) UnmarshalJSON(b []byte) error {
 	return c.Import(raw)
 }
 
-func (c *Conversation) MarshalJSON() ([]byte, error) {
+func (c Conversation) MarshalJSON() ([]byte, error) {
 	raw, err := c.Export()
 	if err != nil {
 		return nil, err
