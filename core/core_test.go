@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 
 	"github.com/v-e-r-n/conversation/core"
@@ -231,5 +232,53 @@ func TestToolCallingSupport(t *testing.T) {
 	}
 	if len(roundtrip.Messages[1].ToolCalls) != 1 || roundtrip.Messages[2].ToolCallID != "call_123" {
 		t.Errorf("Roundtrip mismatch: %+v", roundtrip)
+	}
+}
+
+func TestExportAndMarshalJSON_ConcurrentSafe(t *testing.T) {
+	rawJSON := `{
+		"model": "gpt-4o",
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "hello", "meta": {"k": "v"}}]}
+		],
+		"meta": {"trace": "abc"},
+		"custom_field": "preserve-me"
+	}`
+
+	var conv core.Conversation
+	if err := json.Unmarshal([]byte(rawJSON), &conv); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, err := json.Marshal(&conv); err != nil {
+					t.Errorf("concurrent MarshalJSON failed: %v", err)
+				}
+				exported, err := conv.Export()
+				if err != nil {
+					t.Errorf("concurrent Export failed: %v", err)
+					return
+				}
+				// Mutating returned map must not affect receiver or other callers
+				exported["mutated"] = true
+			}
+		}()
+	}
+	wg.Wait()
+
+	after, err := conv.Export()
+	if err != nil {
+		t.Fatalf("post-concurrency Export failed: %v", err)
+	}
+	if _, exists := after["mutated"]; exists {
+		t.Errorf("caller mutation leaked into Conversation internal state")
+	}
+	if after["custom_field"] != "preserve-me" {
+		t.Errorf("expected custom_field preserved, got %v", after["custom_field"])
 	}
 }
