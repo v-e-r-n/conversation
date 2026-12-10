@@ -39,6 +39,9 @@ type AnthropicRequest struct {
 
 // ToRequest translates core.Conversation to AnthropicRequest.
 func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicRequest, error) {
+	if c == nil {
+		return nil, fmt.Errorf("conversation cannot be nil")
+	}
 	if opts == nil {
 		return nil, fmt.Errorf("export options are required and must be non-nil")
 	}

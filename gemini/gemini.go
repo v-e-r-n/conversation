@@ -40,6 +40,9 @@ type GeminiRequest struct {
 
 // ToRequest translates core.Conversation to GeminiRequest.
 func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*GeminiRequest, error) {
+	if c == nil {
+		return nil, fmt.Errorf("conversation cannot be nil")
+	}
 	if opts == nil {
 		return nil, fmt.Errorf("export options are required and must be non-nil")
 	}

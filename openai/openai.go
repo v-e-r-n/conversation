@@ -28,6 +28,9 @@ type OpenAIRequest struct {
 
 // ToRequest translates core.Conversation to OpenAIRequest.
 func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*OpenAIRequest, error) {
+	if c == nil {
+		return nil, fmt.Errorf("conversation cannot be nil")
+	}
 	if opts == nil {
 		return nil, fmt.Errorf("export options are required and must be non-nil")
 	}
