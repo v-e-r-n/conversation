@@ -172,9 +172,10 @@ func ToRequest(c *core.Conversation, opts *core.ExportOptions) (*AnthropicReques
 			}
 		}
 
-		// Merge consecutive RoleTool messages into a single "user" message so
-		// parallel tool results preserve Anthropic's strict role alternation.
-		if msg.Role == core.RoleTool && prevCoreRole == core.RoleTool && len(anthropicMsgs) > 0 {
+		// Merge consecutive RoleTool messages and any trailing RoleUser message into
+		// a single "user" turn so parallel tool results and mixed tool_result+text turns
+		// preserve Anthropic's strict role alternation.
+		if prevCoreRole == core.RoleTool && (msg.Role == core.RoleTool || msg.Role == core.RoleUser) && len(anthropicMsgs) > 0 {
 			lastIdx := len(anthropicMsgs) - 1
 			if existing, ok := anthropicMsgs[lastIdx].Content.([]any); ok {
 				anthropicMsgs[lastIdx].Content = append(existing, renderedParts...)

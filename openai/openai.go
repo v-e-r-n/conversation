@@ -195,6 +195,7 @@ func extractCoreParts(content any, msgMeta map[string]any) ([]core.Part, error) 
 				if p.Type == "text" {
 					p.Content = m["text"]
 				} else if p.Type == "image_url" {
+					p.Type = "image"
 					p.Content = m["image_url"]
 				} else {
 					p.Content = m[p.Type]

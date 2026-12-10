@@ -386,3 +386,49 @@ func TestAnthropicParallelToolResults_ArrayContent_Thinking_MaxTokens(t *testing
 	}
 }
 
+func TestAnthropicMixedToolResultAndUserText_RoundTrip(t *testing.T) {
+	req := &anthropic.AnthropicRequest{
+		Model:     "claude-3-7-sonnet-20250219",
+		MaxTokens: 512,
+		Messages: []anthropic.AnthropicMessage{
+			{Role: "user", Content: "Run tool"},
+			{
+				Role: "assistant",
+				Content: []any{
+					map[string]any{"type": "tool_use", "id": "toolu_9", "name": "ping", "input": map[string]any{}},
+				},
+			},
+			{
+				Role: "user",
+				Content: []any{
+					map[string]any{"type": "tool_result", "tool_use_id": "toolu_9", "content": "pong"},
+					map[string]any{"type": "text", "text": "Now summarize that."},
+				},
+			},
+		},
+	}
+
+	conv, err := anthropic.FromRequest(req)
+	if err != nil {
+		t.Fatalf("FromRequest failed: %v", err)
+	}
+	if len(conv.Messages) != 4 {
+		t.Fatalf("expected 4 core messages (user, assistant, tool, user), got %d", len(conv.Messages))
+	}
+
+	exported, err := anthropic.ToRequest(conv, core.NewExportOptions())
+	if err != nil {
+		t.Fatalf("ToRequest failed: %v", err)
+	}
+	if len(exported.Messages) != 3 {
+		t.Fatalf("expected 3 Anthropic messages (tool_result + trailing text merged), got %d", len(exported.Messages))
+	}
+	blocks, ok := exported.Messages[2].Content.([]any)
+	if !ok || len(blocks) != 2 {
+		t.Fatalf("expected 2 merged blocks in user turn, got %+v", exported.Messages[2].Content)
+	}
+	if blocks[0].(map[string]any)["type"] != "tool_result" || blocks[1].(map[string]any)["type"] != "text" {
+		t.Errorf("unexpected block order/types: %+v", blocks)
+	}
+}
+
